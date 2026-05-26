@@ -9,17 +9,20 @@ import { MoveList, generatePgn, exportPgn } from "@/components/teaching/MoveList
 import { MoveNoteEditor } from "@/components/teaching/MoveNoteEditor";
 import { PromotionModal } from "@/components/teaching/PromotionModal";
 import { useTeaching } from "@/hooks/useTeaching";
+import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { librariesApi } from "@/api/libraries";
 import { linesApi } from "@/api/lines";
 import { useAuthStore } from "@/stores/auth";
-import { playMoveSound } from "@/utils/sounds";
+import { playMoveSound, playNavigationSound } from "@/utils/sounds";
 import type { Line } from "@/types";
 
 export function TeachingBoard() {
   const { id: libId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const qc = useQueryClient();
-  const user = useAuthStore((s) => s.user);
+
+  const { data: user = useAuthStore.getState().user } = useCurrentUser();
+
   const soundsOn = user?.sounds_on ?? true;
   const boardTheme = user?.board_theme ?? "brown";
   const pieceSet = user?.piece_set ?? "cburnett";
@@ -49,6 +52,7 @@ export function TeachingBoard() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [selectedMoveForNote, setSelectedMoveForNote] = useState<number | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
   // Sync orientation with library color on first load
   useEffect(() => {
@@ -185,7 +189,11 @@ export function TeachingBoard() {
       const cleanedPgn = stripVariations(text);
       chess.loadPgn(cleanedPgn);
       moves = chess.history();
-      importLinesMut.mutate({ moves, starting_fen });
+      importLinesMut.mutate({ moves, starting_fen }, {
+        onSuccess: () => {
+          playMoveSound(soundsOn);
+        },
+      });
       return;
     } catch {
       // PGN failed, try other formats
@@ -198,7 +206,11 @@ export function TeachingBoard() {
         chess.load(text);
         starting_fen = text;
         moves = [];
-        importLinesMut.mutate({ moves, starting_fen });
+        importLinesMut.mutate({ moves, starting_fen }, {
+          onSuccess: () => {
+            playMoveSound(soundsOn);
+          },
+        });
         return;
       } catch {
         setImportError("Invalid FEN string");
@@ -214,7 +226,11 @@ export function TeachingBoard() {
         chess.move(san);
       }
       moves = chess.history();
-      importLinesMut.mutate({ moves, starting_fen });
+      importLinesMut.mutate({ moves, starting_fen }, {
+        onSuccess: () => {
+          playMoveSound(soundsOn);
+        },
+      });
       return;
     } catch {
       setImportError("Could not parse as PGN, FEN, or SAN list");
@@ -280,6 +296,9 @@ export function TeachingBoard() {
   async function handlePromotionSelect(piece: "q" | "r" | "b" | "n") {
     const result = teaching.confirmPromotion(piece);
     if (!result || result === "promotion" || !selectedLineId) return;
+
+    playMoveSound(soundsOn);
+
     setIsSaving(true);
     try {
       await linesApi.appendMove(selectedLineId, result);
@@ -307,7 +326,43 @@ export function TeachingBoard() {
   function handleJumpToStart() {
     teaching.jumpTo(-1);
     setSelectedMoveForNote(null);
+    playNavigationSound(soundsOn);
   }
+
+  // ── Keyboard navigation ───────────────────────────────────────────────────
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement;
+      // Ignore if typing in input or textarea
+      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
+
+      switch (e.key) {
+        case "ArrowLeft":
+          e.preventDefault();
+          handlePreviousMove();
+          break;
+        case "ArrowRight":
+          e.preventDefault();
+          handleNextMove();
+          break;
+        case "ArrowDown":
+          e.preventDefault();
+          handleJumpToStart();
+          break;
+        case "ArrowUp":
+          e.preventDefault();
+          if (selectedLine) {
+            teaching.jumpToEnd();
+            setSelectedMoveForNote(null);
+            playNavigationSound(soundsOn);
+          }
+          break;
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [teaching, selectedLine]);
 
   // ── Navigation and export handlers ────────────────────────────────────────
   function handlePreviousMove() {
@@ -325,6 +380,7 @@ export function TeachingBoard() {
       teaching.jumpTo(-1);
       setSelectedMoveForNote(null);
     }
+    playNavigationSound(soundsOn);
   }
 
   function handleNextMove() {
@@ -339,12 +395,28 @@ export function TeachingBoard() {
       teaching.jumpToEnd();
       setSelectedMoveForNote(null);
     }
+    playNavigationSound(soundsOn);
   }
 
   function handleExportPgn() {
     const lineName = selectedLine?.name || undefined;
     const pgn = generatePgn(teaching.moves, lineName);
     exportPgn(pgn, lineName);
+  }
+
+  function handleCopyPgnToClipboard() {
+    const lineName = selectedLine?.name || undefined;
+    const pgn = generatePgn(teaching.moves, lineName);
+    navigator.clipboard.writeText(pgn).then(
+      () => {
+        setCopyFeedback("✓");
+        setTimeout(() => setCopyFeedback(null), 1500);
+      },
+      () => {
+        setCopyFeedback("✕");
+        setTimeout(() => setCopyFeedback(null), 1500);
+      }
+    );
   }
 
   // ── Render ───────────────────────────────────────────────────────────────
@@ -479,8 +551,12 @@ export function TeachingBoard() {
                 onJump={(index) => {
                   teaching.jumpTo(index);
                   setSelectedMoveForNote(index);
+                  playNavigationSound(soundsOn);
                 }}
-                onJumpToEnd={teaching.jumpToEnd}
+                onJumpToEnd={() => {
+                  teaching.jumpToEnd();
+                  playNavigationSound(soundsOn);
+                }}
                 onDeleteFrom={handleDeleteFrom}
               />
             </div>
@@ -492,14 +568,14 @@ export function TeachingBoard() {
                 <button
                   className="btn-ghost px-2 py-1 text-ink-400 hover:text-gold-400"
                   onClick={handleJumpToStart}
-                  title="Go to first move"
+                  title="Go to first move (↓)"
                 >
                   ⟪
                 </button>
                 <button
                   className="btn-ghost px-2 py-1 text-ink-400 hover:text-gold-400"
                   onClick={handlePreviousMove}
-                  title="Previous move"
+                  title="Previous move (←)"
                 >
                   ‹
                 </button>
@@ -507,7 +583,7 @@ export function TeachingBoard() {
                   className="btn-ghost px-2 py-1 text-ink-400 hover:text-gold-400"
                   onClick={handleNextMove}
                   disabled={teaching.isAtEnd}
-                  title="Next move"
+                  title="Next move (→)"
                 >
                   ›
                 </button>
@@ -516,12 +592,20 @@ export function TeachingBoard() {
                   onClick={() => {
                     teaching.jumpToEnd();
                     setSelectedMoveForNote(null);
+                    playNavigationSound(soundsOn);
                   }}
-                  title="Go to last move"
+                  title="Go to last move (↑)"
                 >
                   ⟫
                 </button>
                 <span className="flex-1" />
+                <button
+                  className="btn-ghost px-2 py-1 text-ink-400 hover:text-gold-400"
+                  onClick={handleCopyPgnToClipboard}
+                  title="Copy PGN to clipboard"
+                >
+                  {copyFeedback || "📋"}
+                </button>
                 <button
                   className="btn-ghost px-2 py-1 text-ink-400 hover:text-gold-400"
                   onClick={handleExportPgn}
